@@ -1,0 +1,42 @@
+--- a/src/gl/blit.c
++++ b/src/gl/blit.c
+@@ -317,7 +317,6 @@
+     tex[2] = rw;  tex[3] = sh;
+     tex[4] = rw;  tex[5] = rh;
+     tex[6] = sw;  tex[7] = rh;
+-    gl4es_glDisable(GL_BLEND);
+     int alpha = 0;
+     switch (mode) {
+         case BLIT_OPAQUE:
+--- a/src/gl/glstate.c
++++ b/src/gl/glstate.c
+@@ -79,7 +79,6 @@
+             (*copy_state->shared_cnt)++;
+         glstate->shared_cnt = copy_state->shared_cnt;
+         glstate->headlists = copy_state->headlists;
+-        glstate->actual_tex2d = copy_state->actual_tex2d;
+         glstate->texture.list = copy_state->texture.list;
+         glstate->glsl = copy_state->glsl;
+         //glstate->gleshard = copy_state->gleshard; // Not shared (at least not the VA)
+@@ -154,10 +153,7 @@
+ 		kh_del(gllisthead, list, k);
+     }
+     // actual_tex2d
+-    if(!shared_glstate)
+-    {
+-        glstate->actual_tex2d = (GLuint*)calloc(MAX_TEX, sizeof(GLuint));
+-    }
++    glstate->actual_tex2d = (GLuint*)calloc(MAX_TEX, sizeof(GLuint));
+     // glsl
+     glstate->gleshard = (gleshard_t*)calloc(1, sizeof(gleshard_t)); // Not shared!
+     if(!shared_glstate)
+@@ -473,8 +469,7 @@
+     if(glstate == state)
+         glstate = (oldstate==DEFAULT_STATE)?NULL:&default_glstate;
+ 
+-    if(!state->shared_cnt)
+-        free(state->actual_tex2d);
++    free(state->actual_tex2d);
+     
+     #define free_hashmap(T, N, K, F)        \
+     if(state->N)                            \

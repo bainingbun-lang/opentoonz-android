@@ -1,0 +1,355 @@
+diff --git a/toonz/sources/CMakeLists.txt b/toonz/sources/CMakeLists.txt
+index acea762..c049a8a 100644
+--- a/toonz/sources/CMakeLists.txt
++++ b/toonz/sources/CMakeLists.txt
+@@ -229,7 +229,7 @@ elseif(BUILD_ENV_UNIXLIKE)
+     # Needed for correct Qt detection (handled by top-level 3.5+)
+     # cmake_minimum_required(VERSION 2.8.12)  # Redundant and triggers <3.5 error
+     set(PRELOAD_VARIABLE "LD_LIBRARY_PATH")
+-    if(CMAKE_SYSTEM_NAME MATCHES "Linux")
++    if(CMAKE_SYSTEM_NAME MATCHES "Linux|Android")
+         add_definitions(-DLINUX)
+     elseif(CMAKE_SYSTEM_NAME MATCHES "Haiku")
+         add_definitions(-DHAIKU)
+diff --git a/toonz/sources/common/tapptools/tenv.cpp b/toonz/sources/common/tapptools/tenv.cpp
+index 4c09ba0..592b45d 100644
+--- a/toonz/sources/common/tapptools/tenv.cpp
++++ b/toonz/sources/common/tapptools/tenv.cpp
+@@ -695,6 +695,11 @@ bool copyDirOrFail(const QString &dst, const QString &src) {
+     } else if (!QFile::copy(fi.filePath(), target)) {
+       return false;
+     }
++#ifdef __ANDROID__
++    // files copied out of the APK assets come out read only
++    if (!fi.isDir())
++      QFile::setPermissions(target, QFile::ReadOwner | QFile::WriteOwner);
++#endif
+   }
+   return true;
+ }
+@@ -714,9 +719,14 @@ TFilePath getUserStuffDir(EnvGlobals *eg) {
+ bool seedStuffTreeIfMissing(const TFilePath &userStuffDir) {
+   if (TFileStatus(userStuffDir).doesExist()) return true;
+ 
++#ifdef __ANDROID__
++  const QString source = "assets:/stuff";
++#else
+   TFilePath installedStuffDir = getInstalledStuffDir();
+   if (!TFileStatus(installedStuffDir).isDirectory())
+     return false;  // build tree: nothing to copy from
++  const QString source = installedStuffDir.getQString();
++#endif
+ 
+   const QString userStuffDirStr = userStuffDir.getQString();
+   const QString stagingDirStr   = userStuffDirStr + ".incomplete";
+@@ -724,11 +734,11 @@ bool seedStuffTreeIfMissing(const TFilePath &userStuffDir) {
+   // Rename into place only after a complete copy, so a failed one leaves
+   // nothing a later run would mistake for finished stuff.
+   QDir(stagingDirStr).removeRecursively();  // leftovers from a failed attempt
+-  if (!copyDirOrFail(stagingDirStr, installedStuffDir.getQString()) ||
++  if (!copyDirOrFail(stagingDirStr, source) ||
+       !QDir().rename(stagingDirStr, userStuffDirStr)) {
+     QDir(stagingDirStr).removeRecursively();
+     std::cerr << "Failed to initialize " << userStuffDirStr.toStdString()
+-              << " from " << installedStuffDir.getQString().toStdString()
++              << " from " << source.toStdString()
+               << std::endl;
+     return false;
+   }
+diff --git a/toonz/sources/common/trasterimage/tcodec.cpp b/toonz/sources/common/trasterimage/tcodec.cpp
+index 787dd7b..8af6657 100644
+--- a/toonz/sources/common/trasterimage/tcodec.cpp
++++ b/toonz/sources/common/trasterimage/tcodec.cpp
+@@ -581,7 +581,12 @@ bool lzoCompress(const QByteArray src, QByteArray &dst) {
+   QDir exeDir(QCoreApplication::applicationDirPath());
+ #endif  // _WIN32
+ 
++#ifdef __ANDROID__
++  // only files named like libraries are unpacked from the APK and may run
++  QString compressExe = exeDir.filePath("liblzocompress.so");
++#else
+   QString compressExe = exeDir.filePath("lzocompress");
++#endif
+   QProcess process;
+   process.start(compressExe, QStringList() << QString::number(src.size()));
+   if (!process.waitForStarted()) return false;
+@@ -603,7 +608,12 @@ bool lzoDecompress(const QByteArray src, int dstSize, QByteArray &dst) {
+ #else
+   QDir exeDir(QCoreApplication::applicationDirPath());
+ #endif  // _WIN32
++#ifdef __ANDROID__
++  // only files named like libraries are unpacked from the APK and may run
++  QString decompressExe = exeDir.filePath("liblzodecompress.so");
++#else
+   QString decompressExe = exeDir.filePath("lzodecompress");
++#endif
+   QProcess process;
+   process.start(decompressExe, QStringList() << QString::number(dstSize)
+                                              << QString::number(src.size()));
+diff --git a/toonz/sources/common/tvectorrenderer.cpp b/toonz/sources/common/tvectorrenderer.cpp
+index 9ab5f67..150cf89 100644
+--- a/toonz/sources/common/tvectorrenderer.cpp
++++ b/toonz/sources/common/tvectorrenderer.cpp
+@@ -22,7 +22,7 @@
+ #include <stdlib.h>
+ #endif
+ 
+-#if defined(LINUX) || defined(FREEBSD) || defined(__sgi)
++#if (defined(LINUX) || defined(FREEBSD) || defined(__sgi)) && !defined(__ANDROID__)
+ #include <GL/glx.h>
+ #include <X11/Xlib.h>
+ #include <X11/Xutil.h>
+@@ -276,7 +276,7 @@ void hardRenderVectorImage(const TVectorRenderData &rd, TRaster32P &ras,
+ }
+ 
+ // end of WIN32
+-#elif defined(__sgi) || defined(LINUX) || defined(FREEBSD)
++#elif (defined(__sgi) || defined(LINUX) || defined(FREEBSD)) && !defined(__ANDROID__)
+ 
+ //=============================================================================
+ 
+diff --git a/toonz/sources/common/tvrender/qtofflinegl.cpp b/toonz/sources/common/tvrender/qtofflinegl.cpp
+index 277f67c..a6ba4ae 100644
+--- a/toonz/sources/common/tvrender/qtofflinegl.cpp
++++ b/toonz/sources/common/tvrender/qtofflinegl.cpp
+@@ -168,6 +168,10 @@ void QtOfflineGL::createContext(TDimension rasterSize,
+ 
+   m_context = std::make_shared<QOpenGLContext>();
+   m_context->setFormat(format);
++#ifdef __ANDROID__
++  // gl4es assumes every context shares its objects
++  m_context->setShareContext(QOpenGLContext::globalShareContext());
++#endif
+   m_context->create();
+   m_context->makeCurrent(m_surface.get());
+ 
+diff --git a/toonz/sources/common/tvrender/tofflinegl.cpp b/toonz/sources/common/tvrender/tofflinegl.cpp
+index fc8f00f..00465af 100644
+--- a/toonz/sources/common/tvrender/tofflinegl.cpp
++++ b/toonz/sources/common/tvrender/tofflinegl.cpp
+@@ -11,7 +11,7 @@
+ #include "trop.h"
+ 
+ // Platform-specific includes
+-#if defined(LINUX) || defined(FREEBSD)
++#if (defined(LINUX) || defined(FREEBSD)) && !defined(__ANDROID__)
+ 
+ #include "qtofflinegl.h"
+ #include <X11/Xlib.h>
+@@ -19,7 +19,7 @@
+ 
+ #include "tthread.h"
+ 
+-#elif defined(MACOSX) || defined(HAIKU)
++#elif defined(MACOSX) || defined(HAIKU) || defined(__ANDROID__)
+ 
+ #include "qtofflinegl.h"
+ 
+@@ -317,7 +317,7 @@ static std::shared_ptr<TOfflineGL::Imp> defaultOfflineGLGenerator(
+ // XImplementation : implementazione offlineGL  Server X (MACOSX & LINUX & BSD)
+ //-----------------------------------------------------------------------------
+ 
+-#elif defined(LINUX) || defined(FREEBSD)
++#elif (defined(LINUX) || defined(FREEBSD)) && !defined(__ANDROID__)
+ namespace {
+ // The XScopedLock stuff doesn't seem finished,
+ // why not just do the same as with win32 and use a Qt lock??
+@@ -500,7 +500,7 @@ static std::shared_ptr<TOfflineGL::Imp> defaultOfflineGLGenerator(
+   return std::make_shared<QtOfflineGL>(dim, shared);
+ }
+ 
+-#elif defined(MACOSX) || defined(HAIKU)
++#elif defined(MACOSX) || defined(HAIKU) || defined(__ANDROID__)
+ 
+ std::shared_ptr<TOfflineGL::Imp> defaultOfflineGLGenerator(
+     const TDimension &dim, std::shared_ptr<TOfflineGL::Imp> shared) {
+@@ -550,7 +550,7 @@ public:
+ //--------------------------------------------------
+ 
+ TOfflineGL::TOfflineGL(TDimension dim, const TOfflineGL *shared) : m_imp(0) {
+-#if defined(LINUX) || defined(FREEBSD)
++#if (defined(LINUX) || defined(FREEBSD)) && !defined(__ANDROID__)
+   QMutexLocker locker(&linuxImpMutex);
+ #endif
+ 
+@@ -568,7 +568,7 @@ TOfflineGL::TOfflineGL(TDimension dim, const TOfflineGL *shared) : m_imp(0) {
+ //-----------------------------------------------------------------------------
+ 
+ TOfflineGL::TOfflineGL(const TRaster32P &raster, const TOfflineGL *shared) {
+-#if defined(LINUX) || defined(FREEBSD)
++#if (defined(LINUX) || defined(FREEBSD)) && !defined(__ANDROID__)
+   QMutexLocker locker(&linuxImpMutex);
+ #endif
+ 
+diff --git a/toonz/sources/stdfx/igs_resource_msg_from_err_unix.cpp b/toonz/sources/stdfx/igs_resource_msg_from_err_unix.cpp
+index 4a8c047..5b0d9b4 100644
+--- a/toonz/sources/stdfx/igs_resource_msg_from_err_unix.cpp
++++ b/toonz/sources/stdfx/igs_resource_msg_from_err_unix.cpp
+@@ -116,7 +116,7 @@ const std::string igs::resource::msg_from_err_(
+   if (0 != erno) {
+     errmsg += ':';
+ 
+-#if defined __HP_aCC
++#if defined __HP_aCC || defined __ANDROID__
+     /*
+ HP-UX(v11.23)では、strerror_r()をサポートしない。
+ 注意::strerror()はThread SafeではなくMulti Threadでは正常動作しない
+diff --git a/toonz/sources/toonz/filebrowsermodel.cpp b/toonz/sources/toonz/filebrowsermodel.cpp
+index 653b643..976e8e1 100644
+--- a/toonz/sources/toonz/filebrowsermodel.cpp
++++ b/toonz/sources/toonz/filebrowsermodel.cpp
+@@ -834,6 +834,10 @@ void DvDirModelMyComputerNode::refreshChildren() {
+ 
+   TFilePathSet fps = TSystem::getDisks();
+ 
++#ifdef __ANDROID__
++  fps = {TFilePath("/storage/emulated/0")};  // "/" cannot be listed
++#endif
++
+ #ifdef MACOSX
+   fps.push_back(TFilePath("/Volumes/"));
+ #endif
+diff --git a/toonz/sources/toonz/main.cpp b/toonz/sources/toonz/main.cpp
+index 48cf844..2dd38e8 100644
+--- a/toonz/sources/toonz/main.cpp
++++ b/toonz/sources/toonz/main.cpp
+@@ -82,6 +82,38 @@
+ #include <QSettings>
+ #include <QLibraryInfo>
+ #include <QHash>
++#ifdef __ANDROID__
++#include <QOffscreenSurface>
++#include <QOpenGLContext>
++#include <QScreen>
++#include <gl4esinit.h>
++#include <dlfcn.h>
++
++// gl4es gives desktop OpenGL on top of GLES and needs a current context once
++static void initDesktopGL() {
++  static QOffscreenSurface surface;
++  static QOpenGLContext context;
++  surface.create();
++  context.setShareContext(QOpenGLContext::globalShareContext());
++  if (!context.create() || !context.makeCurrent(&surface))
++    qFatal("Could not create an OpenGL ES context");
++  set_getprocaddress([](const char *name) -> void * {
++    QOpenGLContext *current = QOpenGLContext::currentContext();
++    return current ? (void *)current->getProcAddress(name) : nullptr;
++  });
++  set_getmainfbsize([](int *width, int *height) {
++    QScreen *screen = QGuiApplication::primaryScreen();
++    QSize size      = screen->size() * screen->devicePixelRatio();
++    *width          = size.width();
++    *height         = size.height();
++  });
++  initialize_gl4es();
++  context.doneCurrent();
++  // loaded by the platform plugin; a library apart so that Qt keeps using GLES itself
++  void *hook = dlopen("libctxhook.so", RTLD_NOW);
++  if (hook) reinterpret_cast<void (*)()>(dlsym(hook, "ctxhook_start"))();
++}
++#endif
+ 
+ #ifdef _WIN32
+ #ifndef x64
+@@ -331,6 +363,9 @@ int main(int argc, char *argv[]) {
+   // Enables high-DPI scaling. This attribute must be set before QApplication is
+   // constructed. Available from Qt 5.6.
+   QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
++#ifdef __ANDROID__
++  QApplication::setAttribute(Qt::AA_DontUseNativeMenuBar);
++#endif
+ #if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+   // Use the exact OS scale factor (e.g. 1.25, 1.5) instead of rounding it to
+   // an integer. The QT_SCALE_FACTOR_ROUNDING_POLICY environment variable still
+@@ -340,7 +375,13 @@ int main(int argc, char *argv[]) {
+         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+ #endif
+ 
++#ifdef __ANDROID__
++  QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
++#endif
+   QApplication a(argc, argv);
++#ifdef __ANDROID__
++  initDesktopGL();
++#endif
+ 
+ #ifdef MACOSX
+   // This workaround is to avoid missing left button problem on Qt5.6.0.
+diff --git a/toonz/sources/toonz/mainwindow.cpp b/toonz/sources/toonz/mainwindow.cpp
+index fd8cc40..a834a1a 100644
+--- a/toonz/sources/toonz/mainwindow.cpp
++++ b/toonz/sources/toonz/mainwindow.cpp
+@@ -1786,7 +1786,12 @@ void MainWindow::showEvent(QShowEvent *event) {
+   if (Preferences::instance()->isStartupPopupEnabled() &&
+       !m_startupPopupShown) {
+     StartupPopup *startupPopup = new StartupPopup();
++#ifdef __ANDROID__
++    // shown from here it would end up under the main window, taking every touch
++    QTimer::singleShot(0, startupPopup, &QWidget::show);
++#else
+     startupPopup->show();
++#endif
+     m_startupPopupShown = true;
+   }
+ }
+diff --git a/toonz/sources/toonzlib/stagevisitor.cpp b/toonz/sources/toonzlib/stagevisitor.cpp
+index 25ea325..8947d1f 100644
+--- a/toonz/sources/toonzlib/stagevisitor.cpp
++++ b/toonz/sources/toonzlib/stagevisitor.cpp
+@@ -751,12 +751,42 @@ void RasterPainter::flushRasterImages() {
+   glPushMatrix();
+   glLoadIdentity();
+ 
++#ifdef __ANDROID__
++  // gl4es' glDrawPixels comes out opaque black here; a textured quad does not
++  GLuint texture = 0;
++  glGenTextures(1, &texture);
++  glBindTexture(GL_TEXTURE_2D, texture);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ras2->getLx(), ras2->getLy(), 0,
++               TGL_FMT, TGL_TYPE, ras2->getRawData());
++  glEnable(GL_TEXTURE_2D);
++  glColor4f(1, 1, 1, 1);
++  glBegin(GL_QUADS);
++  glTexCoord2d(0, 0);
++  glVertex2d(rect.x0, rect.y0);
++  glTexCoord2d(1, 0);
++  glVertex2d(rect.x0 + ras2->getLx(), rect.y0);
++  glTexCoord2d(1, 1);
++  glVertex2d(rect.x0 + ras2->getLx(), rect.y0 + ras2->getLy());
++  glTexCoord2d(0, 1);
++  glVertex2d(rect.x0, rect.y0 + ras2->getLy());
++  glEnd();
++  glDisable(GL_TEXTURE_2D);
++  glBindTexture(GL_TEXTURE_2D, 0);
++  glDeleteTextures(1, &texture);
++#else
+   glRasterPos2d(rect.x0, rect.y0);
+   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+ 
+   glDrawPixels(ras2->getLx(), ras2->getLy(), TGL_FMT, TGL_TYPE,
+                ras2->getRawData());
++#endif
+ 
+   ras->unlock();
+   glPopMatrix();
+diff --git a/toonz/sources/toonzqt/lutcalibrator.cpp b/toonz/sources/toonzqt/lutcalibrator.cpp
+index fe5d724..a164b09 100644
+--- a/toonz/sources/toonzqt/lutcalibrator.cpp
++++ b/toonz/sources/toonzqt/lutcalibrator.cpp
+@@ -1,4 +1,7 @@
+-﻿#include "toonzqt/lutcalibrator.h"
++﻿#ifdef __ANDROID__
++#include <GL/glew.h>
++#endif
++#include "toonzqt/lutcalibrator.h"
+ 
+ // Tnzlib includes
+ #include "toonz/preferences.h"
